@@ -21,8 +21,11 @@ export function clone(templateOrSelector: string | HTMLTemplateElement): Element
   const tpl = typeof templateOrSelector === "string"
     ? document.querySelector(templateOrSelector) as HTMLTemplateElement
     : templateOrSelector;
-  if (!tpl || !tpl.content) throw new Error(`[RatatUI] clone(): no <template> for ${templateOrSelector}`);
-  return tpl.content.firstElementChild!.cloneNode(true) as Element;
+  if (!tpl) throw new Error(`[RatatUI] clone(): no <template> for ${templateOrSelector}`);
+  if (!tpl.content) throw new Error(`[RatatUI] clone(): template has no content for ${templateOrSelector}`);
+  const first = tpl.content.firstElementChild;
+  if (!first) throw new Error(`[RatatUI] clone(): template is empty for ${templateOrSelector}`);
+  return first.cloneNode(true) as Element;
 }
 
 export function swap<T>(

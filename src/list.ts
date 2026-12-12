@@ -20,8 +20,19 @@ export function list<T>(
   render: (item: Knob<T>, rowScope: ReturnType<typeof makeScope>) => Element,
   options: { key?: (item: T, index: number) => string | number; label?: string } = {}
 ): () => void {
+  // Default key: items with an `id` use it; primitives use their own value;
+  // id-less objects fall back to the index — pass an explicit `key` for those,
+  // because index keys shift on delete/reorder and reuse the wrong row.
+  const defaultKey = (item: any, i: number): string | number => {
+    if (item && typeof item === "object") {
+      if (item.id !== undefined) return item.id;
+      return i;
+    }
+    return item ?? i;
+  };
+
   const {
-    key = (item: any, i: number) => (item && item.id !== undefined ? item.id : i),
+    key = defaultKey,
     label = `list#${++autoId}`,
   } = options;
 

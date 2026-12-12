@@ -55,7 +55,12 @@ export function textarea(el, k) {
     return () => { el.removeEventListener("input", onInput); unbind(); };
 }
 export function numberInput(el, k) {
-    const onInput = (e) => k.set(parseFloat(e.target.value) || 0);
+    const onInput = (e) => {
+        const parsed = parseFloat(e.target.value);
+        // "" or "12." while typing must not silently become 0
+        if (!Number.isNaN(parsed))
+            k.set(parsed);
+    };
     el.addEventListener("input", onInput);
     const unbind = bind(k, (v) => v, (val) => {
         if (parseFloat(el.value) !== val)
@@ -95,8 +100,12 @@ export function editable(el, s, editing) {
 // The signal holds the src string (URL or data URI).
 export function editableImg(el, s, editing) {
     const disposers = [
-        bind(s, (v) => v, (v) => { if (el.src !== v)
-            el.src = v; }, `img:${s.label}`),
+        bind(s, (v) => v, (v) => {
+            // el.src absolutizes; compare against the raw attribute or the guard
+            // never skips and the element churns on every run.
+            if (el.getAttribute("src") !== v)
+                el.src = v;
+        }, `img:${s.label}`),
     ];
     // Paste handler: accepts image files or plain text URLs
     const onPaste = (e) => {
@@ -172,7 +181,7 @@ export function editableVideo(el, s, editing) {
     const setSrc = (url) => {
         const embedUrl = toEmbedUrl(url);
         if (isIframe || isVideo) {
-            if (el.src !== embedUrl)
+            if (el.getAttribute("src") !== embedUrl)
                 el.src = embedUrl;
         }
         else {
@@ -185,7 +194,7 @@ export function editableVideo(el, s, editing) {
                 iframe.style.cssText = "width:100%;height:100%;border:none;border-radius:inherit;";
                 el.appendChild(iframe);
             }
-            if (iframe.src !== embedUrl)
+            if (iframe.getAttribute("src") !== embedUrl)
                 iframe.src = embedUrl;
         }
     };
@@ -229,26 +238,27 @@ export function editableVideo(el, s, editing) {
         disposers.forEach((d) => d());
     };
 }
-// Convert YouTube/Vimeo watch URLs to embeddable URLs
-function toEmbedUrl(url) {
+// Convert YouTube/Vimeo watch URLs to embeddable URLs. Exported for tests.
+export function toEmbedUrl(url) {
+    const trimmed = url.trim();
     // YouTube: youtube.com/watch?v=ID, youtu.be/ID
-    const ytMatch = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/)([a-zA-Z0-9_-]+)/);
+    const ytMatch = trimmed.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/)([a-zA-Z0-9_-]+)/);
     if (ytMatch)
         return `https://www.youtube.com/embed/${ytMatch[1]}`;
     // Vimeo: vimeo.com/ID
-    const vmMatch = url.match(/vimeo\.com\/(\d+)/);
+    const vmMatch = trimmed.match(/vimeo\.com\/(\d+)/);
     if (vmMatch)
         return `https://player.vimeo.com/video/${vmMatch[1]}`;
-    // Already an embed URL or direct video — pass through after validation.
-    // Reject dangerous URL schemes (data:, javascript:, blob without http origin, etc.)
-    const lower = url.trim().toLowerCase();
-    if (/^(https?:)\/\//i.test(lower))
-        return url;
-    if (/^(data|javascript|blob|vbscript):/i.test(lower)) {
-        console.warn(`[RatatUI] editableVideo: rejected dangerous URL scheme in "${url.slice(0, 80)}"`);
-        return "";
+    // Anything that is not a verified https URL is rejected — allowlist, not
+    // blocklist ("jav\tascript:" and friends must not slip through regexes).
+    try {
+        const u = new URL(trimmed);
+        if (u.protocol === "https:" || u.protocol === "http:")
+            return u.href;
     }
-    // Unknown scheme — warn but pass through (e.g. ipfs://, magnet://)
-    console.warn(`[RatatUI] editableVideo: unexpected URL scheme in "${url.slice(0, 80)}" — passed through`);
-    return url;
+    catch {
+        // not a valid absolute URL
+    }
+    console.warn(`[RatatUI] editableVideo: rejected non-https URL in "${trimmed.slice(0, 80)}"`);
+    return "";
 }

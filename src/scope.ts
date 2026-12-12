@@ -36,17 +36,27 @@ export function scope(label: string = 'scope'): Scope {
       disposers.add(disposer);
       return disposer;
     },
-    bind(sourceOrSources: any, transform: any, apply: any, bindLabel?: string): () => void {
-      return api.add(_bind(sourceOrSources, transform, apply, bindLabel));
+    bind(sourceOrSources: any, transform: any, apply: any, bindLabel?: string, equality?: any): () => void {
+      return api.add(_bind(sourceOrSources, transform, apply, bindLabel, equality));
     },
     own<T>(obj: { dispose?: () => void } & T): T {
       api.add(() => obj.dispose?.());
       return obj;
     },
     dispose(): void {
+      if (disposed) return;
       disposed = true;
-      disposers.forEach((d) => d());
+      // Run newest-first (most recently created resources usually depend on
+      // earlier ones) and never let one throwing disposer skip the rest.
+      const list = [...disposers].reverse();
       disposers.clear();
+      for (const d of list) {
+        try {
+          d();
+        } catch (e) {
+          console.error(`[RatatUI] disposer failed in scope "${label}"`, e);
+        }
+      }
     },
   };
   return api;

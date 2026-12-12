@@ -186,7 +186,8 @@ function scanEditableVideo(
   document.querySelectorAll("[data-edit-video]").forEach((el) => {
     const name = (el as HTMLElement).dataset.editVideo;
     if (!name) return;
-    const defaultSrc = (el as HTMLIFrameElement).src || (el as HTMLElement).dataset.src || "";
+    const defaultSrc =
+      (el as HTMLElement).getAttribute("src") || (el as HTMLElement).dataset.src || "";
     signals[name] = knob((snap?.[name] ?? defaultSrc) as any, name);
     sc.add(editableVideo(el as HTMLElement, signals[name], isEditing));
   });
@@ -231,6 +232,23 @@ function scanEditableAttr(
   snap: any,
   sc: Scope,
 ) {
+  // Attributes that can execute code or navigate must never receive hostile
+  // values from a remote snapshot.
+  const URL_ATTRS = new Set(["href", "src", "action", "formaction", "xlink:href", "poster"]);
+  const safeAttrValue = (attr: string, value: string): string => {
+    if (!URL_ATTRS.has(attr.toLowerCase())) return value;
+    try {
+      const u = new URL(value, location.href);
+      if (u.protocol !== "https:" && u.protocol !== "http:") {
+        console.warn(`[RatatUI CMS] blocked ${u.protocol} URL in attribute "${attr}"`);
+        return "#";
+      }
+      return u.href;
+    } catch {
+      return "#";
+    }
+  };
+
   document.querySelectorAll("[data-edit-attr]").forEach((el) => {
     (el as HTMLElement).dataset.editAttr!.split(";").forEach((pair) => {
       const [attr, name] = pair.split(":").map((s) => s.trim());
@@ -238,7 +256,8 @@ function scanEditableAttr(
       const s = (signals[name] =
         signals[name] ?? knob(snap?.[name] ?? (el as HTMLElement).getAttribute(attr) ?? "", name));
       sc.add(bind([s], (v) => v, (v) => {
-        if ((el as HTMLElement).getAttribute(attr) !== v) (el as HTMLElement).setAttribute(attr, v);
+        const safe = safeAttrValue(attr, String(v));
+        if ((el as HTMLElement).getAttribute(attr) !== safe) (el as HTMLElement).setAttribute(attr, safe);
       }, `attr:${name}→${attr}`));
     });
   });
@@ -454,10 +473,13 @@ function buildCmsBar(
   on(btnTheirs, "click", () => site.acceptServer());
   on(btnMine, "click", () => site.forceMine());
 
-  let insp: HTMLElement | null = null;
+  let insp: (HTMLElement & { dispose?: () => void }) | null = null;
   on(btnInspect, "click", () => {
-    if (!insp) { insp = mountInspector(); return; }
+    if (!insp) { insp = mountInspector() as HTMLElement & { dispose?: () => void }; return; }
     insp.style.display = insp.style.display === "none" ? "" : "none";
+  });
+  disposers.push(() => {
+    if (insp) { insp.dispose?.(); insp = null; }
   });
 
   disposers.push(bind([site.dirty, site.status],
@@ -524,11 +546,16 @@ export async function autocms(userOptions: Record<string, any> = {}): Promise<Au
     try { return localStorage.getItem(tokenKey); } catch { return null; }
   };
 
-  // Load persisted state
+  // Load persisted state. On failure, loadFailed blocks the first save so a
+  // transient outage can never blind-overwrite the remote content.
   const store = resolveAdapter(opts, getStoredToken);
   let published: { snapshot: any; version: string | null } | null = null;
+  let loadFailed = false;
   try { published = await store.load(); }
-  catch (e) { console.warn("[RatatUI CMS] load failed — starting from HTML defaults.", e); }
+  catch (e) {
+    loadFailed = true;
+    console.warn("[RatatUI CMS] load failed — starting from HTML defaults. Saving is blocked until a reload succeeds.", e);
+  }
   const snap = published?.snapshot ?? null;
 
   // Scan DOM for editable annotations
@@ -550,8 +577,17 @@ export async function autocms(userOptions: Record<string, any> = {}): Promise<Au
   // Own all scanned signals so dispose() cleans them up
   for (const s of Object.values(signals)) rootScope.own(s);
 
-  // Draft + persistence
-  const site = draft(signals, store.persist, {
+  // Draft + persistence. If the initial load failed, saves are blocked: the
+  // version is unknown, so a first save could blind-overwrite remote content.
+  const guardedPersist = loadFailed
+    ? (snapshot: any, ctx: { version: string | null; label: string }) =>
+        Promise.reject(
+          new Error(
+            "[RatatUI CMS] save blocked: initial load failed — reload the page to fetch the current version before saving."
+          )
+        )
+    : store.persist;
+  const site = draft(signals, guardedPersist, {
     version: published?.version ?? null, label: "site",
   });
   rootScope.add(() => site.dispose());

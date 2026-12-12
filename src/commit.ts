@@ -2,6 +2,7 @@
 // autoCommit: debounced auto-save. Conflicts: CommitConflict → bindable knobs.
 
 import { knob } from "./knob.js";
+import { deepEqual } from "./deep-equality.js";
 import type { Knob } from "./types.js";
 
 export class CommitConflict extends Error {
@@ -70,7 +71,9 @@ export function commitBoundary<T extends Record<string, Knob<any>>>(
 
   const recompute = () => {
     const now = snapshot();
-    const isDirty = Object.keys(now).some((k) => !Object.is(now[k], saved[k]));
+    const isDirty = Object.keys(now).some(
+      (k) => !Object.prototype.hasOwnProperty.call(now, k) || !deepEqual(now[k], saved[k])
+    );
     dirty.set(isDirty);
     if (isDirty && autoCommit > 0 && !conflict.get()) {
       clearTimeout(timer!);
@@ -101,8 +104,6 @@ export function commitBoundary<T extends Record<string, Knob<any>>>(
       }
       status.set("error");
       throw err;
-    } finally {
-      inFlight = null;
     }
   }
 
@@ -112,34 +113,54 @@ export function commitBoundary<T extends Record<string, Knob<any>>>(
 
     commit() {
       clearTimeout(timer!);
-      if (inFlight) return inFlight;
-      inFlight = doCommit();
+      // A commit requested during an in-flight one saves the LATEST snapshot,
+      // so chain it instead of silently returning the old result.
+      if (inFlight) {
+        inFlight = inFlight.then(() => doCommit()).finally(() => { inFlight = null; });
+        return inFlight;
+      }
+      inFlight = doCommit().finally(() => { inFlight = null; });
       return inFlight;
     },
 
     revert() {
       clearTimeout(timer!);
-      Object.entries(saved).forEach(([key, v]) => knobs[key].set(v));
+      Object.entries(saved).forEach(([key, v]) => {
+        if (Object.prototype.hasOwnProperty.call(knobs, key)) knobs[key].set(v as any);
+      });
     },
 
     acceptServer() {
-      const c = conflict.get();
-      if (!c) return;
-      Object.entries(c.server).forEach(([key, v]) => knobs[key]?.set(v));
-      saved = { ...c.server };
-      version = c.serverVersion;
-      conflict.set(null);
-      status.set("idle");
-      recompute();
+      const apply = () => {
+        const c = conflict.get();
+        if (!c) return;
+        Object.entries(c.server).forEach(([key, v]) => {
+          if (Object.prototype.hasOwnProperty.call(knobs, key)) knobs[key].set(v as any);
+        });
+        saved = { ...c.server };
+        version = c.serverVersion;
+        conflict.set(null);
+        status.set("idle");
+        recompute();
+      };
+      // Never mutate mid-save — apply after the in-flight commit settles.
+      if (inFlight) {
+        inFlight.then(apply).catch(() => {});
+        return;
+      }
+      apply();
     },
 
     forceMine() {
       const c = conflict.get();
       if (!c) return Promise.resolve(null);
-      version = c.serverVersion;
-      conflict.set(null);
-      status.set("idle");
-      return api.commit();
+      const run = () => {
+        version = c.serverVersion;
+        conflict.set(null);
+        status.set("idle");
+        return api.commit();
+      };
+      return inFlight ? inFlight.then(run) : run();
     },
 
     dispose() {

@@ -12,14 +12,27 @@ export function knob(initial, labelOrOpts) {
     let value = initial;
     const subs = new Set();
     let disposed = false;
+    let disposedWarned = false;
     // Validation helper
     const validate = (newValue) => {
         const { min, max, pattern, validator, errorMessage } = opts;
-        if (min !== undefined && newValue < min) {
-            return errorMessage || `Value must be >= ${min}`;
+        // min/max only make sense on numbers; comparing anything else is a config
+        // bug (e.g. string vs number coercion quirks), not a validation failure.
+        if (min !== undefined) {
+            if (typeof newValue !== 'number' || Number.isNaN(newValue)) {
+                return errorMessage || `Value must be a number (min: ${min})`;
+            }
+            if (newValue < min) {
+                return errorMessage || `Value must be >= ${min}`;
+            }
         }
-        if (max !== undefined && newValue > max) {
-            return errorMessage || `Value must be <= ${max}`;
+        if (max !== undefined) {
+            if (typeof newValue !== 'number' || Number.isNaN(newValue)) {
+                return errorMessage || `Value must be a number (max: ${max})`;
+            }
+            if (newValue > max) {
+                return errorMessage || `Value must be <= ${max}`;
+            }
         }
         if (pattern !== undefined && typeof newValue === 'string') {
             if (!pattern.test(newValue)) {
@@ -37,8 +50,10 @@ export function knob(initial, labelOrOpts) {
     const k = {
         label: opts.label,
         get: () => {
-            if (disposed)
+            if (disposed && !disposedWarned) {
+                disposedWarned = true; // warn once — hot loops on disposed knobs must not spam
                 console.warn(`[RatatUI] knob.get() called on disposed knob [${opts.label}]`);
+            }
             return value;
         },
         set: (next) => {

@@ -82,7 +82,7 @@ describe('Adapter Hardening: Mocking', () => {
       json: async () => ({ snapshot: { data: 'server-version' } })
     });
 
-    const adapter = restAdapter('http://api.com', { fetchImpl: mockFetch });
+    const adapter = restAdapter('https://api.com', { fetchImpl: mockFetch });
     
     try {
       await adapter.persist({ data: 'my-version' }, { version: 'old-etag' });

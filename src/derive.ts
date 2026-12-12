@@ -25,27 +25,26 @@ export function derive(
   let cachedValue: any;
   let dirty = true;
 
-  const compute = (): any => {
-    if (!dirty) return cachedValue;
+  // compute() returns { ok: false } on transform failure; the value is stale
+  // and dirty stays true so the next get() retries.
+  const compute = (): { ok: boolean; value: any } => {
+    if (!dirty) return { ok: true, value: cachedValue };
 
     try {
       const result = transform(...srcs.map((s) => s.get()));
       cachedValue = result;
       dirty = false;
-      return result;
+      return { ok: true, value: result };
     } catch (e) {
       reportError(e as Error, { label, phase: "derive" });
       console.error(`[RatatUI] Derive compute error [${label}]:`, e);
-      dirty = false; // don't retry until a source changes again
-      return cachedValue;
+      dirty = true; // retry on next get() — the failure may be transient
+      return { ok: false, value: cachedValue };
     }
   };
 
   const getValue = (): any => {
-    if (dirty) {
-      return compute();
-    }
-    return cachedValue;
+    return compute().value;
   };
 
   const subs = new Set<(val: any) => void>();
@@ -55,8 +54,10 @@ export function derive(
     s.subscribe(() => {
       dirty = true;
       if (subs.size > 0) {
-        const newValue = compute();
-        for (const fn of subs) schedule(() => fn(newValue));
+        const result = compute();
+        if (result.ok) {
+          for (const fn of subs) schedule(() => fn(result.value));
+        }
       }
     })
   );

@@ -5,16 +5,26 @@
 import { reportError } from './errors.js';
 import type { Binding } from './types.js';
 
-const queue = new Set<{ job: () => void; binding?: Binding }>();
+interface QueueEntry {
+  job: () => void;
+  binding?: Binding;
+}
+
+const queue = new Set<QueueEntry>();
+const queued = new Map<() => void, QueueEntry>();
 let scheduled = false;
 
 // Exported for testing/debugging — tracks bindings currently executing
 export const activeBindings = new Set<Binding>();
 const MAX_RECURSION_DEPTH = 100;
-const chainDepth = new Map<string, number>();
+const chainDepth = new Map<Binding, number>();
 
 export function schedule(job: () => void, binding?: Binding | null) {
-  queue.add({ job, binding: binding ?? undefined });
+  // Deduplicate: the same job (same binding) scheduled N times in one tick runs once.
+  if (queued.has(job)) return;
+  const entry: QueueEntry = { job, binding: binding ?? undefined };
+  queued.set(job, entry);
+  queue.add(entry);
   if (!scheduled) {
     scheduled = true;
     queueMicrotask(flush);
@@ -27,12 +37,20 @@ function flush() {
     while (queue.size) {
       if (++passes > 1000) {
         queue.clear();
-        throw new Error("[RatatUI] 1000 flush passes — likely a binding cycle.");
+        queued.clear();
+        // Not thrown: an escape here would be an uncaught error in a
+        // microtask that the host page cannot catch.
+        reportError(
+          new Error("[RatatUI] 1000 flush passes — likely a binding cycle."),
+          { label: "scheduler", phase: "scheduler" }
+        );
+        return;
       }
       const jobs = [...queue];
       queue.clear();
       for (const { job, binding } of jobs) {
-        const chainKey = binding?.label ?? '__anon__';
+        queued.delete(job);
+        const chainKey = binding ?? ('__anon__' as unknown as Binding);
         const depth = (chainDepth.get(chainKey) ?? 0) + 1;
         chainDepth.set(chainKey, depth);
 
@@ -64,6 +82,7 @@ function flush() {
   } finally {
     scheduled = false;
     chainDepth.clear();
+    queued.clear();
   }
 }
 

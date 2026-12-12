@@ -17,6 +17,7 @@ export declare function restAdapter(url: string, options?: {
     fetchImpl?: typeof fetch;
     headers?: Record<string, string>;
     token?: TokenSource;
+    allowInsecure?: boolean;
 }): Adapter;
 export declare function githubAdapter(opts: {
     owner: string;
@@ -29,6 +30,7 @@ export declare function githubAdapter(opts: {
 export declare function cfAdapter(workerUrl: string, options?: {
     token?: TokenSource;
     fetchImpl?: typeof fetch;
+    allowInsecure?: boolean;
 }): Adapter;
 export declare function pinataAdapter(opts: {
     name: string;

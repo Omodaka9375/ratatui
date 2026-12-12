@@ -17,16 +17,29 @@ export function knob<T>(initial: T, labelOrOpts?: string | KnobOptions<T>): Knob
   let value = initial;
   const subs = new Set<(val: T) => void>();
   let disposed = false;
+  let disposedWarned = false;
 
   // Validation helper
   const validate = (newValue: T): string | null => {
     const { min, max, pattern, validator, errorMessage } = opts;
 
-    if (min !== undefined && (newValue as unknown as number) < (min as number)) {
-      return errorMessage || `Value must be >= ${min}`;
+    // min/max only make sense on numbers; comparing anything else is a config
+    // bug (e.g. string vs number coercion quirks), not a validation failure.
+    if (min !== undefined) {
+      if (typeof newValue !== 'number' || Number.isNaN(newValue)) {
+        return errorMessage || `Value must be a number (min: ${min})`;
+      }
+      if (newValue < (min as number)) {
+        return errorMessage || `Value must be >= ${min}`;
+      }
     }
-    if (max !== undefined && (newValue as unknown as number) > (max as number)) {
-      return errorMessage || `Value must be <= ${max}`;
+    if (max !== undefined) {
+      if (typeof newValue !== 'number' || Number.isNaN(newValue)) {
+        return errorMessage || `Value must be a number (max: ${max})`;
+      }
+      if (newValue > (max as number)) {
+        return errorMessage || `Value must be <= ${max}`;
+      }
     }
     if (pattern !== undefined && typeof newValue === 'string') {
       if (!pattern.test(newValue)) {
@@ -45,7 +58,10 @@ export function knob<T>(initial: T, labelOrOpts?: string | KnobOptions<T>): Knob
   const k: Knob<T> = {
     label: opts.label!,
     get: (): T => {
-      if (disposed) console.warn(`[RatatUI] knob.get() called on disposed knob [${opts.label}]`);
+      if (disposed && !disposedWarned) {
+        disposedWarned = true; // warn once — hot loops on disposed knobs must not spam
+        console.warn(`[RatatUI] knob.get() called on disposed knob [${opts.label}]`);
+      }
       return value;
     },
     set: (next: T) => {

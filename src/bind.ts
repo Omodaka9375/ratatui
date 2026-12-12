@@ -37,11 +37,13 @@ export function bind(
     try {
       const out = transform(...srcs.map((s) => s.get()));
       if (b.runs > 0 && equality(out, b.lastValue)) return;
+      // Apply first; only commit lastValue after apply() succeeds so a thrown
+      // apply does not swallow the update (the next run must retry).
+      apply(out);
       b.lastValue = out;
       b.lastRun = performance.now();
       b.runs++;
 
-      apply(out);
       registry.emit({ type: "binding:run", binding: b, value: out, t: b.lastRun } as RegistryEvent);
     } catch (e) {
       b.error = e as Error;

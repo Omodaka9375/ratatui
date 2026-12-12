@@ -30,12 +30,15 @@ export function debounce(source, ms) {
 export function throttle(source, ms) {
     const throttled = knob(source.get(), `${source.label}:throttled`);
     let lastUpdate = 0;
-    let pending = null;
+    let pending = undefined;
+    let hasPending = false;
     let timer = null;
     const flush = () => {
-        if (pending !== null) {
+        timer = null;
+        if (hasPending) {
+            hasPending = false;
+            lastUpdate = performance.now();
             throttled.set(pending);
-            pending = null;
         }
     };
     const unsub = source.subscribe((value) => {
@@ -46,6 +49,7 @@ export function throttle(source, ms) {
         }
         else {
             pending = value;
+            hasPending = true;
             if (timer === null) {
                 timer = setTimeout(flush, ms);
             }
@@ -82,11 +86,22 @@ export function distinct(source, equalityFn) {
  */
 export function map(source, transform, reverse, label) {
     const mapped = knob(transform(source.get()), label ?? `${source.label}:mapped`);
+    // Guard against feedback loops: a forward update must not be written back
+    // through reverse (reverse(transform(v)) is not guaranteed to be v).
+    let syncing = false;
     const unsubSrc = source.subscribe((value) => {
-        mapped.set(transform(value));
+        syncing = true;
+        try {
+            mapped.set(transform(value));
+        }
+        finally {
+            syncing = false;
+        }
     });
     // Optional reverse mapping (for two-way binding)
     const unsubRev = mapped.subscribe((value) => {
+        if (syncing)
+            return;
         try {
             source.set(reverse(value));
         }
@@ -133,6 +148,7 @@ export function formHelper(fields, label = "form") {
     const initial = Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, v.get()]));
     let current = { ...initial };
     const originalFields = { ...fields };
+    const fieldUnsubs = [];
     const api = {
         get: () => ({ ...current }),
         set: (values) => {
@@ -153,14 +169,16 @@ export function formHelper(fields, label = "form") {
             });
         },
         dispose: () => {
-            Object.values(fields).forEach((f) => f.dispose());
+            // Unsubscribe only — the caller owns the fields and may keep using them.
+            fieldUnsubs.forEach((u) => u());
+            fieldUnsubs.length = 0;
         },
     };
     // Sync internal state when individual fields change
     Object.entries(fields).forEach(([key, field]) => {
-        field.subscribe((value) => {
+        fieldUnsubs.push(field.subscribe((value) => {
             current[key] = value;
-        });
+        }));
     });
     return api;
 }

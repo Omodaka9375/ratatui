@@ -35,13 +35,16 @@ export function debounce<T>(source: Knob<T>, ms: number): Knob<T> {
 export function throttle<T>(source: Knob<T>, ms: number): Knob<T> {
   const throttled = knob(source.get(), `${source.label}:throttled`);
   let lastUpdate = 0;
-  let pending: T | null = null;
+  let pending: T | undefined = undefined;
+  let hasPending = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
 
   const flush = () => {
-    if (pending !== null) {
-      throttled.set(pending);
-      pending = null;
+    timer = null;
+    if (hasPending) {
+      hasPending = false;
+      lastUpdate = performance.now();
+      throttled.set(pending as T);
     }
   };
 
@@ -52,6 +55,7 @@ export function throttle<T>(source: Knob<T>, ms: number): Knob<T> {
       throttled.set(value);
     } else {
       pending = value;
+      hasPending = true;
       if (timer === null) {
         timer = setTimeout(flush, ms);
       }
@@ -100,12 +104,22 @@ export function map<T, U>(
 ): Knob<U> {
   const mapped = knob(transform(source.get()), label ?? `${source.label}:mapped`);
 
+  // Guard against feedback loops: a forward update must not be written back
+  // through reverse (reverse(transform(v)) is not guaranteed to be v).
+  let syncing = false;
+
   const unsubSrc = source.subscribe((value) => {
-    mapped.set(transform(value));
+    syncing = true;
+    try {
+      mapped.set(transform(value));
+    } finally {
+      syncing = false;
+    }
   });
 
   // Optional reverse mapping (for two-way binding)
   const unsubRev = mapped.subscribe((value) => {
+    if (syncing) return;
     try {
       source.set(reverse(value));
     } catch {
@@ -179,6 +193,7 @@ export function formHelper<T extends Record<string, Knob<any>>>(
 
   let current = { ...initial } as any;
   const originalFields = { ...fields };
+  const fieldUnsubs: Array<() => void> = [];
 
   const api = {
     get: () => ({ ...current }),
@@ -200,15 +215,19 @@ export function formHelper<T extends Record<string, Knob<any>>>(
       });
     },
     dispose: () => {
-      Object.values(fields).forEach((f) => f.dispose());
+      // Unsubscribe only — the caller owns the fields and may keep using them.
+      fieldUnsubs.forEach((u) => u());
+      fieldUnsubs.length = 0;
     },
   };
 
   // Sync internal state when individual fields change
   Object.entries(fields).forEach(([key, field]) => {
-    field.subscribe((value) => {
-      (current as any)[key] = value;
-    });
+    fieldUnsubs.push(
+      field.subscribe((value) => {
+        (current as any)[key] = value;
+      })
+    );
   });
 
   return api;

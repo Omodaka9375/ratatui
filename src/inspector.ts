@@ -84,21 +84,25 @@ function placeAt(root: HTMLElement, x: number, y: number) {
 }
 
 function savePos(root: HTMLElement, collapsed: boolean) {
+  const x = parseInt(root.style.left, 10);
+  const y = parseInt(root.style.top, 10);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return; // never placed yet
   try {
-    localStorage.setItem(POS_KEY, JSON.stringify({
-      x: parseInt(root.style.left, 10),
-      y: parseInt(root.style.top, 10),
-      collapsed,
-    }));
+    localStorage.setItem(POS_KEY, JSON.stringify({ x, y, collapsed }));
   } catch { /* ignore */ }
 }
 
 function loadPos(): { x: number; y: number; collapsed: boolean } | null {
-  try { return JSON.parse(localStorage.getItem(POS_KEY) || "null"); }
+  try {
+    const parsed = JSON.parse(localStorage.getItem(POS_KEY) || "null");
+    if (!parsed || typeof parsed !== "object") return null;
+    if (!Number.isFinite(parsed.x) || !Number.isFinite(parsed.y)) return null;
+    return { x: parsed.x, y: parsed.y, collapsed: !!parsed.collapsed };
+  }
   catch { return null; }
 }
 
-function makeDraggable(root: HTMLElement, header: HTMLElement, getCollapsed: () => boolean) {
+function makeDraggable(root: HTMLElement, header: HTMLElement, getCollapsed: () => boolean, getPos: () => { x: number; y: number }, save: () => void) {
   let startX = 0, startY = 0, originX = 0, originY = 0, dragging = false;
 
   header.addEventListener("pointerdown", (e) => {
@@ -126,22 +130,46 @@ function makeDraggable(root: HTMLElement, header: HTMLElement, getCollapsed: () 
   header.addEventListener("pointerup", end);
   header.addEventListener("pointercancel", end);
 
-  window.addEventListener("resize", () => {
+  // Keyboard path: arrow keys move the panel (Shift = coarse), Escape ends drag.
+  header.addEventListener("keydown", (e) => {
+    if (getCollapsed()) return;
+    const step = e.shiftKey ? 40 : 10;
+    const pos = getPos();
+    const moves: Record<string, [number, number]> = {
+      ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step],
+    };
+    const m = moves[e.key];
+    if (!m) return;
+    e.preventDefault();
+    placeAt(root, pos.x + m[0], pos.y + m[1]);
+    save();
+  });
+
+  const onResize = () => {
     if (root.style.left) {
       placeAt(root, parseInt(root.style.left, 10), parseInt(root.style.top, 10));
     }
-  });
+  };
+  window.addEventListener("resize", onResize);
+  return () => window.removeEventListener("resize", onResize);
 }
 
 export function mountInspector(parent = document.body): HTMLElement {
   injectStyles();
-  const root = document.createElement("div");
+  // Singleton: a second mount (HMR, SPA re-init) must not stack panels
+  // and leak listeners. Reuse and reveal the existing one.
+  const existing = document.querySelector(".rui-i") as (HTMLElement & { dispose?: () => void }) | null;
+  if (existing) {
+    existing.style.display = "";
+    return existing;
+  }
+  const root = document.createElement("div") as HTMLElement & { dispose?: () => void };
   root.className = "rui-i";
   root.innerHTML = `
-    <header>
+    <header tabindex="0" role="toolbar" aria-label="RatatUI inspector">
       <span class="rui-title">🐻 RatatUI</span>
-      <button class="rui-collapse" title="Collapse">–</button>
-      <button class="rui-close" title="Hide">×</button>
+      <button class="rui-collapse" title="Collapse" aria-label="Collapse inspector" aria-expanded="true">–</button>
+      <button class="rui-close" title="Hide" aria-label="Hide inspector">×</button>
     </header>
     <div class="rui-body">
       <h4>Signals</h4><div class="rui-knobs"></div>
@@ -155,13 +183,25 @@ export function mountInspector(parent = document.body): HTMLElement {
   root.classList.toggle("rui-collapsed", collapsed);
 
   const header = root.querySelector("header") as HTMLElement;
-  makeDraggable(root, header, () => collapsed);
+  const getPos = () => ({
+    x: parseInt(root.style.left, 10) || 12,
+    y: parseInt(root.style.top, 10) || 12,
+  });
+  const removeResize = makeDraggable(root, header, () => collapsed, getPos, () => savePos(root, collapsed));
+
+  const collapseBtn = root.querySelector(".rui-collapse") as HTMLElement | null;
+  const setCollapsed = (value: boolean) => {
+    collapsed = value;
+    root.classList.toggle("rui-collapsed", collapsed);
+    collapseBtn?.setAttribute("aria-expanded", String(!collapsed));
+    savePos(root, collapsed);
+  };
 
   root.querySelector(".rui-collapse")?.addEventListener("click", () => {
-    collapsed = !collapsed;
-    root.classList.toggle("rui-collapsed", collapsed);
-    savePos(root, collapsed);
+    setCollapsed(!collapsed);
   });
+  // Re-openable: hidden via display, re-shown by toggling the CMS inspect
+  // button or calling root.style.display = "" — never unmounted mid-flight.
   root.querySelector(".rui-close")?.addEventListener("click", () => {
     root.style.display = "none";
   });
@@ -211,7 +251,7 @@ export function mountInspector(parent = document.body): HTMLElement {
   registry.knobs.forEach(addKnob);
   registry.bindings.forEach(addBind);
 
-  registry.onEvent((e: RegistryEvent) => {
+  const unsubscribe = registry.onEvent((e: RegistryEvent) => {
     switch (e.type) {
       case "knob:create": addKnob(e.knob); break;
       case "knob:set": {
@@ -241,6 +281,12 @@ export function mountInspector(parent = document.body): HTMLElement {
       }
     }
   });
+
+  root.dispose = () => {
+    unsubscribe();
+    removeResize();
+    root.remove();
+  };
 
   return root;
 }

@@ -19,6 +19,40 @@ const resolveToken = (t?: TokenSource): string | null => {
   return v ?? null;
 };
 
+const isLoopback = (url: string) =>
+  /^http:\/\/(localhost|127\.0\.0\.1)([:/]|$)/i.test(url);
+
+/** Guard against tokens crossing the wire in cleartext. */
+function assertSecureTransport(url: string, adapter: string, allowInsecure?: boolean) {
+  if (/^http:\/\//i.test(url) && !isLoopback(url)) {
+    if (!allowInsecure) {
+      throw new Error(
+        `[RatatUI] ${adapter} endpoint uses http:// — the token would be transmitted in cleartext. ` +
+        `Use https://, or pass { allowInsecure: true } to override.`
+      );
+    }
+    console.warn(`[RatatUI] ${adapter} endpoint uses http:// — token transmitted in cleartext (allowInsecure).`);
+  }
+}
+
+// UTF-8-safe base64 (btoa/atob only round-trip Latin-1 — emoji and CJK break).
+const utf8ToBase64 = (s: string): string => {
+  const bytes = new TextEncoder().encode(s);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+};
+const base64ToUtf8 = (b64: string): string => {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+};
+
+/** Normalize an ETag: strip weak validator prefix so comparisons are stable. */
+const normalizeETag = (etag: string | null): string | null =>
+  etag ? etag.replace(/^W\//, "").replace(/^"|"$/g, "") : null;
+
 // ── localStorage ──────────────────────────────────────────────────────────────
 
 export function localAdapter(storageKey: string): Adapter {
@@ -43,12 +77,10 @@ export function localAdapter(storageKey: string): Adapter {
 
 export function restAdapter(
   url: string,
-  options: { fetchImpl?: typeof fetch; headers?: Record<string, string>; token?: TokenSource } = {}
+  options: { fetchImpl?: typeof fetch; headers?: Record<string, string>; token?: TokenSource; allowInsecure?: boolean } = {}
 ): Adapter {
-  const { fetchImpl = fetch, headers = {}, token } = options;
-  if (/^http:\/\//i.test(url) && !/^http:\/\/localhost[/:]/i.test(url) && !/^http:\/\/127\.0\.0\.1[/:]/i.test(url)) {
-    console.warn(`[RatatUI] restAdapter endpoint uses http:// — token transmitted in cleartext. Use https:// in production.`);
-  }
+  const { fetchImpl = fetch, headers = {}, token, allowInsecure } = options;
+  assertSecureTransport(url, "restAdapter", allowInsecure);
   const hdrs = (): Record<string, string> => {
     const t = resolveToken(token);
     return t ? { ...headers, Authorization: `Bearer ${t}` } : { ...headers };
@@ -59,7 +91,7 @@ export function restAdapter(
       const res = await fetchImpl(url, { headers: hdrs() });
       if (res.status === 404) return null;
       if (!res.ok) throw new Error(`[RatatUI] load failed: ${res.status}`);
-      return { snapshot: await res.json(), version: res.headers.get("ETag") };
+      return { snapshot: await res.json(), version: normalizeETag(res.headers.get("ETag")) };
     },
     async persist(snapshot, { version }) {
       const res = await fetchImpl(url, {
@@ -73,13 +105,23 @@ export function restAdapter(
       });
       if (res.status === 409 || res.status === 412) {
         const server = await res.json().catch(() => null);
-        const etag = res.headers.get("ETag");
+        const etag = normalizeETag(res.headers.get("ETag"));
         throw new CommitConflict(server, etag);
       }
       if (!res.ok) throw new Error(`[RatatUI] persist failed: ${res.status}`);
-      return { version: res.headers.get("ETag") };
+      const result = { version: normalizeETag(res.headers.get("ETag")) };
+      warnIfNoVersion(result, "restAdapter");
+      return result;
     },
   };
+}
+
+function warnIfNoVersion(result: { version?: string | null } | undefined, adapter: string) {
+  if (!result || result.version == null) {
+    console.warn(
+      `[RatatUI] ${adapter} persist returned no version — the next save will be an unguarded write.`
+    );
+  }
 }
 
 // ── GitHub (commits a JSON file to a repo) ────────────────────────────────────
@@ -115,27 +157,43 @@ export function githubAdapter(opts: {
       if (res.status === 404) return null; // file doesn't exist yet
       if (!res.ok) throw new Error(`[RatatUI] github load: ${res.status}`);
       const json = await res.json();
-      // content is base64-encoded
-      const snapshot = JSON.parse(atob(json.content.replace(/\n/g, "")));
+      // content is base64-encoded (UTF-8-safe: emoji/CJK round-trip correctly)
+      const snapshot = JSON.parse(base64ToUtf8(json.content.replace(/\n/g, "")));
       return { snapshot, version: json.sha };
     },
     async persist(snapshot, { version }) {
       const body: any = {
         message: `[RatatUI] update ${path}`,
-        content: btoa(JSON.stringify(snapshot, null, 2)),
+        content: utf8ToBase64(JSON.stringify(snapshot, null, 2)),
         branch,
       };
       if (version) body.sha = version; // optimistic concurrency via blob SHA
       const res = await fetchImpl(api, { method: "PUT", headers: hdrs(), body: JSON.stringify(body) });
-      if (res.status === 409 || res.status === 422) {
+      if (res.status === 409) {
         // SHA mismatch — someone else pushed
-        const current = await fetchImpl(`${api}?ref=${branch}`, { headers: hdrs() });
+        const current = await fetchImpl(`${api}?ref=${encodeURIComponent(branch)}`, { headers: hdrs() });
         if (current.ok) {
           const j = await current.json();
-          const serverSnap = JSON.parse(atob(j.content.replace(/\n/g, "")));
+          const serverSnap = JSON.parse(base64ToUtf8(j.content.replace(/\n/g, "")));
           throw new CommitConflict(serverSnap, j.sha);
         }
         throw new CommitConflict(null, null, "GitHub conflict — could not fetch current version");
+      }
+      if (res.status === 422) {
+        // 422 covers many validation failures, not just stale SHAs. Only a
+        // SHA mismatch is a real conflict; everything else is a config error.
+        const errBody = await res.json().catch(() => null);
+        const msg: string = errBody?.message ?? "";
+        if (msg.includes("does not match") || msg.includes("sha")) {
+          const current = await fetchImpl(`${api}?ref=${encodeURIComponent(branch)}`, { headers: hdrs() });
+          if (current.ok) {
+            const j = await current.json();
+            const serverSnap = JSON.parse(base64ToUtf8(j.content.replace(/\n/g, "")));
+            throw new CommitConflict(serverSnap, j.sha);
+          }
+          throw new CommitConflict(null, null, "GitHub conflict — could not fetch current version");
+        }
+        throw new Error(`[RatatUI] github persist rejected: ${res.status} ${msg || "(no body)"}`);
       }
       if (!res.ok) throw new Error(`[RatatUI] github persist: ${res.status}`);
       const result = await res.json();
@@ -152,12 +210,10 @@ export function githubAdapter(opts: {
 
 export function cfAdapter(
   workerUrl: string,
-  options: { token?: TokenSource; fetchImpl?: typeof fetch } = {}
+  options: { token?: TokenSource; fetchImpl?: typeof fetch; allowInsecure?: boolean } = {}
 ): Adapter {
-  const { token, fetchImpl = fetch } = options;
-  if (/^http:\/\//i.test(workerUrl) && !/^http:\/\/localhost[/:]/i.test(workerUrl) && !/^http:\/\/127\.0\.0\.1[/:]/i.test(workerUrl)) {
-    console.warn(`[RatatUI] cfAdapter endpoint uses http:// — token transmitted in cleartext. Use https:// in production.`);
-  }
+  const { token, fetchImpl = fetch, allowInsecure } = options;
+  assertSecureTransport(workerUrl, "cfAdapter", allowInsecure);
   const hdrs = (): Record<string, string> => {
     const h: Record<string, string> = { "Content-Type": "application/json" };
     const t = resolveToken(token);
@@ -185,7 +241,9 @@ export function cfAdapter(
       }
       if (!res.ok) throw new Error(`[RatatUI] cf persist: ${res.status}`);
       const result = await res.json();
-      return { version: result.version ?? null };
+      const out = { version: result.version ?? null };
+      warnIfNoVersion(out, "cfAdapter");
+      return out;
     },
   };
 }
@@ -213,10 +271,32 @@ export function pinataAdapter(opts: {
   } = opts;
   const safeNetwork = network === "private" ? "private" : "public";
 
+  if (safeNetwork === "public") {
+    console.warn(
+      `[RatatUI] pinataAdapter: the "${name}" pointer is PUBLIC — anyone with the Pinata ` +
+      `JWT (or, for public network, anyone at all) can publish content under this name and ` +
+      `it will be rendered into your page. Treat loaded snapshots as untrusted.`
+    );
+  }
+
   const authHdrs = (): Record<string, string> => {
     const t = resolveToken(jwt);
     return t ? { Authorization: `Bearer ${t}` } : {};
   };
+
+  // Private uploads are not readable via public gateways; the v3 files/sign
+  // endpoint mints a short-lived authenticated gateway URL for one CID.
+  async function privateGatewayUrl(cid: string): Promise<string> {
+    const signRes = await fetchImpl(
+      `${PINATA_API}/files/sign?network=private&cid=${encodeURIComponent(cid)}&expiresIn=300`,
+      { method: "POST", headers: authHdrs() }
+    );
+    if (!signRes.ok) throw new Error(`[RatatUI] pinata sign: ${signRes.status}`);
+    const signData = await signRes.json();
+    const url = signData?.data;
+    if (typeof url !== "string" || !url) throw new Error("[RatatUI] pinata sign: no URL returned");
+    return url;
+  }
 
   return {
     async load() {
@@ -230,8 +310,10 @@ export function pinataAdapter(opts: {
       const listData = await listRes.json();
       const file = listData?.data?.files?.[0];
       if (!file?.cid) return null;
-      // 2. Fetch content by CID from the gateway
-      const contentRes = await fetchImpl(`${gateway}/ipfs/${file.cid}`);
+      // 2. Fetch content by CID (signed URL for private network)
+      const contentUrl =
+        safeNetwork === "private" ? await privateGatewayUrl(file.cid) : `${gateway}/ipfs/${file.cid}`;
+      const contentRes = await fetchImpl(contentUrl);
       if (!contentRes.ok) throw new Error(`[RatatUI] pinata fetch: ${contentRes.status}`);
       return { snapshot: await contentRes.json(), version: file.cid };
     },

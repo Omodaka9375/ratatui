@@ -13,7 +13,14 @@ export function router(routes, options = {}) {
         return { rx, names };
     };
     const table = routes.map((r) => ({ ...r, ...compile(r.path) }));
-    const navigate = (path) => { location.hash = path; };
+    const navigate = (path) => {
+        // Setting the same hash fires no hashchange event — resolve manually.
+        if (location.hash.slice(1) === path) {
+            resolve();
+            return;
+        }
+        location.hash = path;
+    };
     const resolve = () => {
         if (disposed)
             return;
@@ -23,6 +30,10 @@ export function router(routes, options = {}) {
             if (!m)
                 continue;
             const params = Object.fromEntries(r.names.map((n, i) => [n, decodeURIComponent(m[i + 1])]));
+            // Skip redundant re-mounts: same route, same params.
+            const cur = current.get();
+            if (cur && cur.path === r.path && deepEqualParams(cur.params, params))
+                return;
             active?.scope.dispose();
             const s = makeScope(`route:${r.path}`);
             active = { scope: s };
@@ -43,6 +54,13 @@ export function router(routes, options = {}) {
             window.removeEventListener("hashchange", resolve);
             active?.scope.dispose();
             active = null;
+            current.dispose?.();
         },
     };
+}
+function deepEqualParams(a, b) {
+    const ka = Object.keys(a), kb = Object.keys(b);
+    if (ka.length !== kb.length)
+        return false;
+    return ka.every((k) => a[k] === b[k]);
 }

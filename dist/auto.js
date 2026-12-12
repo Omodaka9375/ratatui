@@ -152,7 +152,7 @@ function scanEditableVideo(signals, snap, isEditing, sc) {
         const name = el.dataset.editVideo;
         if (!name)
             return;
-        const defaultSrc = el.src || el.dataset.src || "";
+        const defaultSrc = el.getAttribute("src") || el.dataset.src || "";
         signals[name] = knob((snap?.[name] ?? defaultSrc), name);
         sc.add(editableVideo(el, signals[name], isEditing));
     });
@@ -189,6 +189,24 @@ function scanEditableInput(signals, snap, editing, isEditing, sc) {
     });
 }
 function scanEditableAttr(signals, snap, sc) {
+    // Attributes that can execute code or navigate must never receive hostile
+    // values from a remote snapshot.
+    const URL_ATTRS = new Set(["href", "src", "action", "formaction", "xlink:href", "poster"]);
+    const safeAttrValue = (attr, value) => {
+        if (!URL_ATTRS.has(attr.toLowerCase()))
+            return value;
+        try {
+            const u = new URL(value, location.href);
+            if (u.protocol !== "https:" && u.protocol !== "http:") {
+                console.warn(`[RatatUI CMS] blocked ${u.protocol} URL in attribute "${attr}"`);
+                return "#";
+            }
+            return u.href;
+        }
+        catch {
+            return "#";
+        }
+    };
     document.querySelectorAll("[data-edit-attr]").forEach((el) => {
         el.dataset.editAttr.split(";").forEach((pair) => {
             const [attr, name] = pair.split(":").map((s) => s.trim());
@@ -197,8 +215,9 @@ function scanEditableAttr(signals, snap, sc) {
             const s = (signals[name] =
                 signals[name] ?? knob(snap?.[name] ?? el.getAttribute(attr) ?? "", name));
             sc.add(bind([s], (v) => v, (v) => {
-                if (el.getAttribute(attr) !== v)
-                    el.setAttribute(attr, v);
+                const safe = safeAttrValue(attr, String(v));
+                if (el.getAttribute(attr) !== safe)
+                    el.setAttribute(attr, safe);
             }, `attr:${name}→${attr}`));
         });
     });
@@ -392,6 +411,12 @@ function buildCmsBar(editing, site, tokenCtl) {
         }
         insp.style.display = insp.style.display === "none" ? "" : "none";
     });
+    disposers.push(() => {
+        if (insp) {
+            insp.dispose?.();
+            insp = null;
+        }
+    });
     disposers.push(bind([site.dirty, site.status], (d, st) => ({ d, st }), ({ d, st }) => {
         btnPublish.disabled = !d || st === "saving";
         btnDiscard.disabled = !d;
@@ -446,14 +471,17 @@ export async function autocms(userOptions = {}) {
             return null;
         }
     };
-    // Load persisted state
+    // Load persisted state. On failure, loadFailed blocks the first save so a
+    // transient outage can never blind-overwrite the remote content.
     const store = resolveAdapter(opts, getStoredToken);
     let published = null;
+    let loadFailed = false;
     try {
         published = await store.load();
     }
     catch (e) {
-        console.warn("[RatatUI CMS] load failed — starting from HTML defaults.", e);
+        loadFailed = true;
+        console.warn("[RatatUI CMS] load failed — starting from HTML defaults. Saving is blocked until a reload succeeds.", e);
     }
     const snap = published?.snapshot ?? null;
     // Scan DOM for editable annotations
@@ -473,8 +501,12 @@ export async function autocms(userOptions = {}) {
     // Own all scanned signals so dispose() cleans them up
     for (const s of Object.values(signals))
         rootScope.own(s);
-    // Draft + persistence
-    const site = draft(signals, store.persist, {
+    // Draft + persistence. If the initial load failed, saves are blocked: the
+    // version is unknown, so a first save could blind-overwrite remote content.
+    const guardedPersist = loadFailed
+        ? (snapshot, ctx) => Promise.reject(new Error("[RatatUI CMS] save blocked: initial load failed — reload the page to fetch the current version before saving."))
+        : store.persist;
+    const site = draft(signals, guardedPersist, {
         version: published?.version ?? null, label: "site",
     });
     rootScope.add(() => site.dispose());

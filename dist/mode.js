@@ -19,10 +19,17 @@ function injectStyles() {
     document.head.appendChild(style);
 }
 export function mode(name, initial) {
+    // A second mode() with the same name would leave two badges and two
+    // attribute writers fighting over <body>.
+    if (document.querySelector(`.rui-mode-badge[data-mode-name="${CSS.escape(name)}"]`)) {
+        throw new Error(`[RatatUI] mode("${name}") is already active — dispose the first knob or reuse it.`);
+    }
     injectStyles();
     const m = knob(initial, `mode:${name}`);
     const badge = document.createElement("div");
     badge.className = "rui-mode-badge";
+    badge.dataset.modeName = name;
+    badge.setAttribute("role", "status");
     document.body.appendChild(badge);
     const unsub = bind(m, (v) => v, (v) => {
         document.body.setAttribute(`data-mode-${name}`, v);

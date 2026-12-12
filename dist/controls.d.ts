@@ -9,3 +9,4 @@ export declare function numberInput(el: HTMLInputElement, k: Knob<number>): () =
 export declare function editable(el: HTMLElement, s: Knob<string>, editing?: Knob<boolean> | Derived<boolean>): () => void;
 export declare function editableImg(el: HTMLImageElement, s: Knob<string>, editing?: Knob<boolean> | Derived<boolean>): () => void;
 export declare function editableVideo(el: HTMLVideoElement | HTMLIFrameElement | HTMLElement, s: Knob<string>, editing?: Knob<boolean> | Derived<boolean>): () => void;
+export declare function toEmbedUrl(url: string): string;

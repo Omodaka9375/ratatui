@@ -5,7 +5,18 @@ import { knob } from "./knob.js";
 import { scope as makeScope } from "./scope.js";
 let autoId = 0;
 export function list(container, source, render, options = {}) {
-    const { key = (item, i) => (item && item.id !== undefined ? item.id : i), label = `list#${++autoId}`, } = options;
+    // Default key: items with an `id` use it; primitives use their own value;
+    // id-less objects fall back to the index — pass an explicit `key` for those,
+    // because index keys shift on delete/reorder and reuse the wrong row.
+    const defaultKey = (item, i) => {
+        if (item && typeof item === "object") {
+            if (item.id !== undefined)
+                return item.id;
+            return i;
+        }
+        return item ?? i;
+    };
+    const { key = defaultKey, label = `list#${++autoId}`, } = options;
     let rows = new Map();
     const reconcile = (items) => {
         const nextRows = new Map();

@@ -2,6 +2,40 @@
 
 All notable changes to RatatUI. Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## 0.7.0
+
+### Security
+- **Video URL allowlist** — `toEmbedUrl()` now accepts only verified `https:`/`http:` URLs (parsed with `new URL()`, immune to control-character tricks like `jav\tascript:`). Everything else is rejected instead of passed through into `iframe.src`.
+- **URL-bearing attributes validated** — snapshot values written to `href`, `src`, `action`, `formaction`, `xlink:href`, `poster` are scheme-checked; hostile values become `#`.
+- **`http://` endpoints now throw** — `restAdapter` and `cfAdapter` reject cleartext endpoints (except localhost) unless `{ allowInsecure: true }`. Previously they only warned and still transmitted the token.
+- **Pinata public network warns** — anyone can publish content under a public file name; treat loaded snapshots as untrusted.
+- **Pinata private network now loads** — private files are fetched via a short-lived signed URL (`files/sign`) instead of the public gateway, which cannot serve private uploads.
+
+### Fixed
+- **GitHub adapter: non-Latin-1 content** — `btoa`/`atob` replaced with UTF-8-safe base64. Emoji, CJK, and accented text previously crashed persist (`InvalidCharacterError`) and mojibaked on load.
+- **GitHub adapter: 422 semantics** — only a SHA mismatch is treated as a conflict; other 422s surface as real errors instead of a bogus "edited elsewhere".
+- **`throttle()` dropped every trailing value after the first flush** — the timer handle was never cleared, so the guard permanently skipped scheduling. Trailing values now deliver after every window.
+- **Scheduler actually deduplicates** — a job scheduled N times in one tick now runs once (the old `Set` held distinct wrapper objects, so it never deduped); runaway flush passes are reported, not thrown.
+- **`bind()` no longer swallows updates after a failing `apply()`** — `lastValue` is committed only after a successful apply, so the next run retries.
+- **`map()` no longer writes munged values back into the source** — forward updates are guarded against feedback through `reverse`.
+- **`formHelper.dispose()` no longer destroys caller-owned knobs** and now actually unsubscribes its field listeners.
+- **`deepEqual` handles built-ins** — `Date` (time-based), `RegExp` (source+flags), `Map`/`Set` (structural); `new Date(0) !== new Date(9999)` now.
+- **`derive` retries after a transient compute failure** instead of returning the stale value as fresh and freezing it.
+- **`scope.dispose()`** is idempotent, exception-safe (one failing disposer cannot skip the rest), and runs newest-first.
+- **Router**: navigating to the current hash now resolves (no hashchange fires); redundant re-mounts of the same route+params are skipped; `dispose()` also releases the current-route knob.
+- **`mode()` throws on a duplicate name** instead of leaving two badges fighting over `<body>`.
+- **`knob` min/max validation** requires an actual number instead of comparing against a coerced value; disposed-knob warnings fire once, not per call.
+- **`numberInput`** ignores non-numeric input mid-typing instead of silently zeroing it.
+- **`editableImg`/`editableVideo` src guards** compare the raw attribute (el.src absolutizes, so the old comparison never skipped).
+- **`list` keys** — id-less object items fall back to the index only when no `key` is given (documented); primitives key by value.
+- **Inspector**: singleton (HMR/SPA re-init reuses the panel), full teardown via `root.dispose()`, position NaN never persisted, aria labels/expanded, keyboard dragging (arrow keys, Shift for coarse).
+- **CMS bar disposes the inspector** it created.
+- **`commitBoundary`**: commits issued during an in-flight save now chain (saving the latest snapshot) instead of being silently dropped; `acceptServer`/`forceMine` wait for the in-flight save; dirty check is structural (`deepEqual`) so object-valued knobs are not permanently dirty; server snapshot keys are own-property-checked.
+- **`scanEditableVideo`** reads the raw `src` attribute (was `el.src`, which absolutizes relative URLs).
+
+### Added
+- 25 regression tests covering the above (review-fixes.test.js), including the 409 conflict paths for rest/cf/github adapters and the StatEnv publish protocol shape.
+
 ## 0.6.0
 
 ### Security
