@@ -172,6 +172,18 @@ Points at a Worker that wraps a KV namespace. Conflicts via `X-Version` header.
   data-gate="always"></script>
 ```
 
+### StatEnv (recommended backend)
+
+[StatEnv](https://github.com/Omodaka9375/StatEnv) (`npm i -g statenv`) is an API proxy for static sites that ships this exact protocol as a first-class endpoint — `/{app}/publish/{key}` — with a write token, origin validation, rate limiting, and storage on Cloudflare KV or self-hosted SQLite. No custom Worker to write; point `data-endpoint` at it:
+
+```html
+<script type="module" src="ratatui-cms.min.js" data-ratatui-cms
+  data-adapter="cf" data-endpoint="https://your-statenv.example.com/myblog/publish/site"
+  data-gate="always"></script>
+```
+
+Setup on the StatEnv side: enable `publish: 'MYBLOG_PUBLISH_TOKEN'` for the app (see [StatEnv's Publishing docs](https://github.com/Omodaka9375/StatEnv#publishing-cms-content)), set the token as a secret or environment variable, then enter the token once via the CMS bar. Verified end to end: [StatEnv's ratatui.test.js](https://github.com/Omodaka9375/StatEnv/blob/master/tests/ratatui.test.js).
+
 <details>
 <summary>Example Worker (~30 lines)</summary>
 
